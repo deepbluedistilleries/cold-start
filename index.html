@@ -1,0 +1,935 @@
+<!DOCTYPE html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<title>Fast Start: Cold Start</title>
+<meta name="claude:search" content="An arcade game where you start cold engines before the battery dies: a push mower, a diesel pickup, a logging truck, a locomotive, a bush plane and a four-engine bomber. Players set the choke or throttle, prime, crank in short bursts and hit a kill switch when a diesel runs away. Vintage gauges, snow and smoke, built for a joystick cabinet with a high-score table, sponsored by the Fast Start 104 brand.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{display:block;margin:0 auto;image-rendering:auto}
+body.nocursor,body.nocursor canvas{cursor:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<script>
+'use strict';
+/* =========================================================
+   FAST START: COLD START
+   An arcade game for the Deep Blue Distilleries cabinet.
+   Controls: joystick, STARTER button, KILL switch.
+   Keyboard: arrows or WASD, Space = starter, X = kill,
+   Enter = 1P start, F = full screen, N = sound on/off,
+   M = map cabinet buttons (from the title screen).
+   ========================================================= */
+const W=1280,H=720;
+const cv=document.getElementById('c'),cx=cv.getContext('2d');
+function fit(){const s=Math.min(innerWidth/W,innerHeight/H);cv.style.width=(W*s)+'px';cv.style.height=(H*s)+'px';cv.style.marginTop=Math.max(0,(innerHeight-H*s)/2)+'px'}
+addEventListener('resize',fit);fit();
+let mouseT=0;addEventListener('mousemove',()=>{mouseT=2.5;document.body.classList.remove('nocursor')});
+
+const C={ink:'#14110d',paper:'#efe6cf',cream:'#e8dcbd',rust:'#b5452a',red:'#d8382a',blue:'#2f6ea3',navy:'#16283b',mustard:'#e8ad22',green:'#4fa64a',grey:'#8a8476',dark:'#211d17',steel:'#5d6670',chrome:'#c9ccd0'};
+const F1='"Arial Black","Impact","Helvetica Neue",sans-serif',F2='"Courier New",Courier,monospace';
+const clamp=(v,a,b)=>v<a?a:v>b?b:v,lerp=(a,b,t)=>a+(b-a)*t,rnd=(a,b)=>a+Math.random()*(b-a);
+const LS={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+
+/* ---------------- input ---------------- */
+const keys={},hit={};
+const GAMEKEYS=['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'];
+addEventListener('keydown',e=>{
+  if(GAMEKEYS.includes(e.code))e.preventDefault();
+  if(e.repeat)return;
+  keys[e.code]=true;hit[e.code]=true;audioInit();
+  if(e.code==='KeyF')toggleFS();
+  if(e.code==='KeyN')toggleMute();
+  if(e.code==='KeyM'&&G.mode==='attract')startMap();
+  if(e.code==='Escape'&&G.mode==='map')G.mode='attract';
+});
+addEventListener('keyup',e=>{keys[e.code]=false});
+addEventListener('mousedown',()=>audioInit());
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false});
+let padMap=LS.get('cs_map',{starter:0,kill:1,start:9});
+const I={x:0,y:0,st:false,kl:false,sb:false};let P={x:0,y:0,st:false,kl:false,sb:false};const E={};
+let padPressed=[];
+function poll(){
+  P={x:I.x,y:I.y,st:I.st,kl:I.kl,sb:I.sb};
+  const K=c=>keys[c]||hit[c];
+  let x=0,y=0,st=!!(K('Space')||K('KeyZ')),kl=!!(K('KeyX')||K('KeyK')),sb=!!(K('Enter')||K('Digit1'));
+  if(K('ArrowLeft')||K('KeyA'))x-=1;if(K('ArrowRight')||K('KeyD'))x+=1;
+  if(K('ArrowUp')||K('KeyW'))y-=1;if(K('ArrowDown')||K('KeyS'))y+=1;
+  for(const c in hit)delete hit[c];
+  padPressed=[];
+  const pads=navigator.getGamepads?navigator.getGamepads():[];
+  for(const p of pads){
+    if(!p)continue;
+    const ax=p.axes[0]||0,ay=p.axes[1]||0;
+    if(ax<-0.5)x=-1;if(ax>0.5)x=1;if(ay<-0.5)y=-1;if(ay>0.5)y=1;
+    p.buttons.forEach((b,i)=>{if(b&&b.pressed)padPressed.push(i)});
+    const b=i=>i>=0&&p.buttons[i]&&p.buttons[i].pressed;
+    if(b(12))y=-1;if(b(13))y=1;if(b(14))x=-1;if(b(15))x=1;
+    if(b(padMap.starter))st=true;if(b(padMap.kill))kl=true;if(b(padMap.start))sb=true;
+  }
+  I.x=clamp(x,-1,1);I.y=clamp(y,-1,1);I.st=st;I.kl=kl;I.sb=sb;
+  E.up=I.y<0&&!(P.y<0);E.down=I.y>0&&!(P.y>0);E.left=I.x<0&&!(P.x<0);E.right=I.x>0&&!(P.x>0);
+  E.st=I.st&&!P.st;E.kl=I.kl&&!P.kl;E.sb=I.sb&&!P.sb;
+  E.any=E.st||E.kl||E.sb;
+  if(E.any)audioInit();
+}
+
+/* ---------------- audio ---------------- */
+let AC=null,M=null,NB=null,muted=LS.get('cs_mute',false);
+const V={};
+function audioInit(){
+  if(AC){if(AC.state==='suspended')AC.resume();return}
+  try{AC=new (window.AudioContext||window.webkitAudioContext)()}catch(e){AC=null;return}
+  M=AC.createGain();M.gain.value=muted?0:0.55;M.connect(AC.destination);
+  NB=AC.createBuffer(1,AC.sampleRate,AC.sampleRate);
+  const d=NB.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+  V.st=mkVoice('sawtooth',90,900);
+  V.eng=mkVoice('sawtooth',50,420);
+  V.eng2=mkVoice('square',25,220);
+  V.hum=mkVoice('sine',120,2000);
+  V.scream=mkVoice('sawtooth',300,2600);
+  const ns=AC.createBufferSource();ns.buffer=NB;ns.loop=true;
+  const nf=AC.createBiquadFilter();nf.type='lowpass';nf.frequency.value=380;
+  const ng=AC.createGain();ng.gain.value=0;ns.connect(nf);nf.connect(ng);ng.connect(M);ns.start();
+  V.rumble={g:ng,f:nf};
+}
+function mkVoice(type,f,lp){const o=AC.createOscillator();o.type=type;o.frequency.value=f;const fl=AC.createBiquadFilter();fl.type='lowpass';fl.frequency.value=lp;const g=AC.createGain();g.gain.value=0;o.connect(fl);fl.connect(g);g.connect(M);o.start();return{o,g,f:fl}}
+function vset(v,gain,freq,lp){if(!AC||!v)return;const t=AC.currentTime;v.g.gain.setTargetAtTime(gain,t,0.04);if(freq!=null&&v.o)v.o.frequency.setTargetAtTime(Math.max(10,freq),t,0.05);if(lp!=null)v.f.frequency.setTargetAtTime(lp,t,0.05)}
+function noise(dur,type,freq,gain,freq2){
+  if(!AC)return;const t=AC.currentTime;const s=AC.createBufferSource();s.buffer=NB;
+  const f=AC.createBiquadFilter();f.type=type;f.frequency.setValueAtTime(freq,t);if(freq2)f.frequency.exponentialRampToValueAtTime(freq2,t+dur);
+  const g=AC.createGain();g.gain.setValueAtTime(gain,t);g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+  s.connect(f);f.connect(g);g.connect(M);s.start(t,Math.random()*0.5);s.stop(t+dur+0.05);
+}
+function tone(freq,dur,type,gain,when){
+  if(!AC)return;const t=AC.currentTime+(when||0);const o=AC.createOscillator();o.type=type||'square';o.frequency.value=freq;
+  const g=AC.createGain();g.gain.setValueAtTime(gain||0.12,t);g.gain.exponentialRampToValueAtTime(0.001,t+dur);
+  o.connect(g);g.connect(M);o.start(t);o.stop(t+dur+0.02);
+}
+const SFX={
+  thump:()=>noise(0.09,'lowpass',240,0.75),
+  pop:()=>noise(0.07,'bandpass',650+Math.random()*500,1.0),
+  bang:()=>{noise(1.3,'lowpass',1000,1.5,70);tone(50,0.9,'sawtooth',0.45)},
+  zip:()=>noise(0.32,'bandpass',2600,0.55,450),
+  click:()=>tone(1500,0.03,'square',0.12),
+  clunk:()=>noise(0.18,'lowpass',170,0.9),
+  win:()=>{[523,659,784,1047].forEach((f,i)=>tone(f,0.2,'square',0.11,i*0.11))},
+  lose:()=>{[392,330,262,196].forEach((f,i)=>tone(f,0.28,'sawtooth',0.11,i*0.17))},
+  beep:()=>tone(880,0.07,'square',0.09),
+  coin:()=>{tone(988,0.07,'square',0.11);tone(1319,0.22,'square',0.11,0.07)},
+  crackle:()=>noise(0.05,'highpass',2400,0.45),
+  grind:()=>noise(0.25,'bandpass',1900,0.7,800),
+  prime:()=>{noise(0.12,'bandpass',500,0.5,250)},
+  alarm:()=>{tone(1200,0.12,'square',0.1);tone(900,0.12,'square',0.1,0.13)}
+};
+function silence(){if(!AC)return;['st','eng','eng2','hum','scream','rumble'].forEach(k=>vset(V[k],0))}
+function toggleMute(){muted=!muted;LS.set('cs_mute',muted);if(M)M.gain.value=muted?0:0.55}
+function toggleFS(){try{if(!document.fullscreenElement)document.documentElement.requestFullscreen();else document.exitFullscreen()}catch(e){}}
+
+/* ---------------- levels ---------------- */
+const LEVELS=[
+ {id:'mower',name:'1979 PUSH MOWER',short:'PUSH MOWER',temp:3,time:30,bat:1,lever:'CHOKE',lo:'OFF',hi:'FULL',
+  place:'It is the first cut of spring in Falkland, BC, and the frost is still on the grass.',
+  how:['Push the joystick right for more choke and left for less.','Pull the joystick down to yank the cord.','When it catches, ease the choke off or it will load up and die.'],
+  legend:[['STICK \u25C4 \u25BA','CHOKE'],['STICK \u25BC','PULL CORD'],['STARTER','NONE ON A MOWER'],['KILL','GROUND THE PLUG']],
+  tach:4000,red:3600},
+ {id:'pickup',name:'1983 CHEVY C20, 6.2 DIESEL',short:'6.2 DIESEL PICKUP',temp:-28,time:42,bat:0.82,lever:'THROTTLE',lo:'IDLE',hi:'FULL',
+  place:'It is 6:10 a.m. in Prince George, BC, and somebody forgot to plug in the block heater.',
+  how:['Hold the joystick down to heat the glow plugs until the WAIT light goes out.','Crank in short bursts and let the starter cool between tries.','When it fires, give it a touch of throttle, but never rev it cold.'],
+  legend:[['STICK \u25C4 \u25BA','THROTTLE'],['STICK \u25BC','GLOW PLUGS'],['STARTER','CRANK'],['KILL','FUEL OFF']],
+  tach:4000,red:3600},
+ {id:'detroit',name:'1972 KENWORTH, DETROIT 8V-71',short:'DETROIT LOGGING TRUCK',temp:-6,time:42,bat:0.88,lever:'THROTTLE',lo:'IDLE',hi:'FULL',
+  place:'The logging crew is waiting at the landing outside Sayward, BC.',
+  how:['Crack the throttle open a little, then crank. A Detroit needs good cranking speed.','If it runs away, the throttle does nothing. Hit KILL to close the emergency air shutoff.','If you hit KILL for nothing, you must reset it and start all over.'],
+  legend:[['STICK \u25C4 \u25BA','THROTTLE'],['STARTER','CRANK'],['KILL','EMERGENCY AIR SHUTOFF']],
+  tach:3000,red:2100},
+ {id:'loco',name:'PACIFIC GREAT EASTERN DIESEL, 1956',short:'PGE LOCOMOTIVE',temp:-14,time:45,bat:0.95,lever:'THROTTLE',lo:'IDLE',hi:'RUN 8',
+  place:'The yard foreman in Squamish, BC needs this unit on the morning freight.',
+  how:['Hold the joystick up to run the fuel prime pump until the fuel pressure is in the green.','The throttle must sit in IDLE or the starter will not engage. Big engines crank for a few seconds.','Once it runs, keep it at idle until the oil pressure comes up.'],
+  legend:[['STICK \u25C4 \u25BA','THROTTLE'],['STICK \u25B2','FUEL PRIME'],['STARTER','CRANK'],['KILL','FUEL CUTOFF']],
+  tach:1000,red:900},
+ {id:'beaver',name:'DE HAVILLAND BEAVER, WASP JUNIOR',short:'BEAVER ON SKIS',temp:-18,time:42,bat:0.82,lever:'THROTTLE',lo:'CLOSED',hi:'OPEN',
+  place:'The mail run leaves from the ice at Fort St. James, BC, and the radial has sat out all night.',
+  how:['Flick the joystick up for primer strokes. Too few and it will not fire. Too many and you risk a fire or a hydraulic lock.','Crack the throttle, then crank. If it catches and stumbles, give it another stroke of prime.','If the intake catches fire, KEEP CRANKING to suck the fire through.'],
+  legend:[['STICK \u25C4 \u25BA','THROTTLE'],['STICK \u25B2','PRIMER STROKE'],['STARTER','CRANK'],['KILL','MAGS OFF']],
+  tach:2600,red:2300},
+ {id:'lanc',name:'AVRO LANCASTER, FOUR MERLINS',short:'LANCASTER',temp:-5,time:85,bat:1,lever:'THROTTLE',lo:'CLOSED',hi:'OPEN',
+  place:'This Lancaster was built by Victory Aircraft in Malton, Ontario, and all four engines must run off one trolley battery.',
+  how:['Start the engines in the order shown. Each running engine helps charge the battery.','Prime each one with the joystick, crack the throttle and crank.','If it stumbles, give it another stroke. If the intake catches fire, keep cranking.'],
+  legend:[['STICK \u25C4 \u25BA','THROTTLE'],['STICK \u25B2','PRIMER STROKE'],['STARTER','CRANK'],['KILL','MAGS OFF']],
+  tach:3200,red:3000}
+];
+const RANKS=[[0,'MINI'],[10000,'MAX'],[25000,'MAX PRO'],[45000,'MAX PRO HD'],[70000,'MAX PRO XL'],[100000,'FLEET']];
+function rankOf(s){let r=RANKS[0][1];for(const x of RANKS)if(s>=x[0])r=x[1];return r}
+const DEFAULT_HS=[['DBD',50000],['FST',40000],['PPV',32000],['BNG',25000],['GSE',19000],['CHM',14000],['NKM',10000],['FLS',7000],['PRF',4000],['MOW',2000]];
+
+/* ---------------- game state ---------------- */
+const G={mode:'attract',lvl:0,loop:0,score:0,lives:3,t:0,hs:LS.get('cs_hs',DEFAULT_HS),ini:null,map:null,last:null};
+let R=null;
+const parts=[];const snow=[];for(let i=0;i<90;i++)snow.push({x:rnd(0,W),y:rnd(0,H),s:rnd(0.6,2.2),v:rnd(20,60)});
+
+function startGame(){G.lvl=0;G.loop=0;G.score=0;G.lives=3;SFX.coin();toIntro()}
+function toIntro(){G.mode='intro';G.t=0;newRound();silence()}
+
+function mkEng(){return{state:'off',wet:0,H:0,crankT:0,bursts:0,warm:0,good:0,bad:0,rpm:0,rt:0,prop:0,fire:0,fireOff:0,primes:0,everStalled:false,fastStart:false,cranking:false,cs:0,ph:0}}
+function newRound(){
+  const L=LEVELS[G.lvl];
+  R=Object.assign(mkEng(),{L,id:L.id,temp:L.temp-G.loop*12,time:L.time*Math.pow(0.88,G.loop),B:L.bat*Math.pow(0.93,G.loop),lever:0,dil:0,
+    msg:'',msgT:0,msgC:C.paper,hint:'',shake:0,done:false,fail:null,endT:0,lines:null,total:0,
+    arm:1,pull:0,pulls:0,roll:0,G:0,gMax:1,over:0,glowing:false,rev:0,P:0,oil:0,priming:false,killLock:0,killed:false,runaway:false,
+    willRun:false,runAt:0,engs:null,cur:0,order:[2,3,1,0],smoke:0});
+  R.Bcap=R.B;
+  if(R.id==='detroit'){R.willRun=Math.random()<0.75;R.runAt=rnd(1.6,3.2)}
+  if(R.id==='lanc'){R.engs=[mkEng(),mkEng(),mkEng(),mkEng()]}
+  parts.length=0;
+}
+function flash(s,col){if(R.msg===s&&R.msgT>1.5)return;R.msg=s;R.msgT=2.8;R.msgC=col||C.paper}
+function curE(){return R.engs?R.engs[R.order[R.cur]]:R}
+
+function catchIt(e,rpm){
+  if(e.state!=='off')return;
+  e.state='running';e.rpm=rpm;e.good=0;e.bad=0;e.rt=0;e.warm=Math.max(e.warm,0);
+  e.fastStart=!e.everStalled&&(R.id==='mower'?R.pulls<=3:e.bursts<=1);
+  SFX.pop();setTimeout(SFX.pop,70);setTimeout(SFX.pop,150);setTimeout(SFX.pop,260);
+  R.shake=9;flash(e.fastStart?'FAST START! IT CAUGHT!':'IT CAUGHT!',C.mustard);
+  for(let i=0;i<10;i++)puff(1);
+}
+function stall(e,msg){e.state='off';e.everStalled=true;e.rpm=0;e.good=0;e.bad=0;e.crankT=0;e.fire=0;flash(msg,C.red);SFX.clunk()}
+function fail(title,why){
+  if(R.fail||R.done)return;
+  R.fail={title,why};R.endT=0;G.lives--;SFX.bang();R.shake=18;silence();
+  for(let i=0;i<30;i++)puff(2);
+}
+function gradeOf(d){return d<0.15?'A':d<0.35?'B':d<0.6?'C':'D'}
+function success(extraLabel,extraPts){
+  if(R.done||R.fail)return;
+  R.done=true;R.endT=0;
+  const mult=1+G.lvl*0.25+G.loop;
+  const grade=gradeOf(R.dil),gm={A:1,B:0.8,C:0.6,D:0.4}[grade];
+  const fast=R.engs?R.engs.every(e=>e.fastStart):R.fastStart;
+  const secs=Math.max(0,Math.floor(R.time));
+  const lines=[];
+  lines.push(['ENGINE STARTED',Math.round(1000*mult*gm)]);
+  if(extraLabel)lines.push([extraLabel,extraPts]);
+  lines.push(['FAST START BONUS',fast?Math.round(2000*mult):0]);
+  lines.push(['TIME LEFT: '+secs+' SECONDS',secs*50]);
+  if(R.id==='mower')lines.push(['ARM LEFT',Math.round(R.arm*500)]);
+  else lines.push(['BATTERY LEFT',Math.round(clamp(R.B,0,1)*1000)]);
+  R.lines=lines;R.grade=grade;R.gm=gm;R.fast=fast;
+  R.total=lines.reduce((a,l)=>a+l[1],0);
+  G.score+=R.total;
+  setTimeout(SFX.win,250);
+}
+
+/* ---------------- shared engine physics ---------------- */
+function leverMove(dt){if(I.x>0)R.lever=Math.min(1,R.lever+1.1*dt);if(I.x<0)R.lever=Math.max(0,R.lever-1.1*dt)}
+function crankUpdate(e,dt,can,power,drain,heat){
+  if(E.st){
+    if(e.state==='running'){SFX.grind();flash('It is already running. You just ground the starter gear.',C.red);e.H+=0.1}
+    else if(can&&R.B>0.05){e.bursts++;e.crankT=0}
+  }
+  const cranking=can&&I.st&&e.state==='off'&&R.B>0.05&&!R.fail;
+  if(cranking){
+    const cold=clamp(1-Math.max(0,-R.temp)*0.009,0.45,1);
+    e.cs=Math.pow(clamp((R.B-0.05)/0.55,0,1),0.6)*cold*power;
+    R.B-=drain*dt;R.Bcap-=drain*dt*0.55;e.H+=heat*dt;e.crankT+=dt;
+  }else{
+    e.cs=Math.max(0,e.cs-dt*4);
+    if(R.B<R.Bcap)R.B=Math.min(R.Bcap,R.B+0.02*dt);
+    e.H=Math.max(0,e.H-0.07*dt);
+    if(!I.st)e.crankT=0;
+  }
+  e.cranking=cranking;
+  if(I.st&&can&&e.state==='off'&&R.B<=0.12&&Math.random()<dt*6)SFX.click();
+  if(e.H>=1)fail('BURNED OUT THE STARTER','You cranked too long without a rest. A starter must cool between tries.');
+  if(R.B<=0.05&&e.state==='off')fail('DEAD BATTERY','The battery has nothing left. Crank in short bursts and let it rest between tries.');
+  if(e.H>0.72&&e.cranking)flash('The starter is getting hot. Let it rest.',C.mustard);
+  if(e.cranking){e.ph+=dt*e.cs*(R.id==='loco'?4:R.id==='lanc'||R.id==='beaver'?5:7);if(e.ph>1){e.ph-=1;SFX.thump()}}
+}
+
+/* ---- mower ---- */
+function upMower(dt){
+  leverMove(dt);
+  const c=0.45+Math.max(0,5-R.temp)*0.006;
+  if(E.st)flash('A push mower has no starter. Pull the joystick down to yank the cord.');
+  R.arm=Math.min(1,R.arm+0.05*dt);
+  if(E.down&&R.state==='off'){
+    if(R.arm<0.1)flash('Your arm is spent. Give it a second.',C.mustard);
+    else{
+      R.pulls++;R.arm-=0.085;SFX.zip();R.pull=0.45;
+      R.wet=R.wet*0.82+0.06+0.22*R.lever;
+      if(R.wet>c+0.25)R.dil+=0.06;
+      R.roll=0.3;
+    }
+  }else if(E.down&&R.state==='running'){flash('It is already running. Leave the cord alone.')}
+  if(R.roll>0){R.roll-=dt;if(R.roll<=0&&R.state==='off'){
+    const lo=c-0.11,hi=c+0.22;
+    if(R.wet>lo&&R.wet<hi&&Math.random()<0.62*(0.5+0.5*R.arm))catchIt(R,2600);
+    else if(R.wet>lo-0.08&&R.wet<hi+0.12){SFX.pop();puff(1)}}}
+  if(R.pull>0){R.pull-=dt;R.cs=0.8}else R.cs=0;
+  if(R.state==='off'){
+    R.wet=Math.max(0,R.wet-0.02*dt);
+    if(R.wet>c+0.25)R.hint='It is FLOODED. Push the choke off and pull it through to clear it.';
+    else if(R.pulls===0&&R.lever<0.5)R.hint='It is cold. Push the choke over to the right, then pull the cord.';
+    else R.hint='Pull the joystick down to yank the cord.';
+  }else if(R.state==='running'){
+    R.rt+=dt;R.warm=Math.min(1,R.warm+dt*0.25);
+    const eq=0.33+1.2*R.lever;R.wet+=(eq-R.wet)*1.8*dt;
+    const cr=c-R.warm*0.1;
+    const rich=R.wet>cr+0.14,lean=R.wet<cr-0.16;
+    if(rich){R.bad+=dt;R.hint='It is loading up. EASE OFF THE CHOKE.';R.smoke=2}
+    else if(lean){R.bad+=dt;R.hint='It is starving. Give it a little choke.';R.smoke=0}
+    else{R.good+=dt;R.bad=Math.max(0,R.bad-dt);R.hint='That is it. Let it warm up.';R.smoke=0}
+    R.rpm=lerp(R.rpm,(rich||lean?1700:3000)+rnd(-200,200)*(R.bad>0?3:1),dt*3);
+    if(R.bad>2.6)stall(R,rich?'It loaded up and died. Too much choke.':'It starved and died. It needed a little choke.');
+    if(E.kl)stall(R,'You grounded the plug and shut it off.');
+    if(R.good>=4)success();
+  }
+}
+
+/* ---- 6.2 diesel pickup ---- */
+function upPickup(dt){
+  leverMove(dt);
+  R.need=Math.min(0.95,0.55+Math.max(0,-R.temp)*0.008);
+  if(I.y>0&&R.state==='off'){
+    if(!R.glowing)SFX.click();
+    R.glowing=true;R.G=Math.min(R.gMax,R.G+0.26*dt);R.B-=0.006*dt;
+    if(R.G>=R.gMax-0.001){R.over+=dt;if(R.over>2.2){R.gMax=Math.max(0.5,R.gMax-0.15);R.G=Math.min(R.G,R.gMax);R.over=0;flash('You held it too long and burned out a glow plug.',C.red);SFX.crackle()}}
+  }else{if(R.glowing)SFX.click();R.glowing=false;R.over=0;R.G=Math.max(0,R.G-0.06*dt)}
+  crankUpdate(R,dt,true,1.0,0.045,1/12);
+  if(R.cranking)R.G=Math.max(0,R.G-0.05*dt);
+  if(R.state==='off'){
+    if(R.cranking){
+      if(R.cs>0.4&&R.G>=R.need){if(Math.random()<2.2*dt)catchIt(R,1100)}
+      else if(R.cs>0.4&&R.G>=R.need-0.15){if(Math.random()<1.5*dt){SFX.pop();puff(1)}if(Math.random()<0.35*dt)catchIt(R,950)}
+      else{R.dil+=0.03*dt*R.cs;if(Math.random()<dt*5)puff(3)}
+      if(R.crankT>2)R.hint=R.G<R.need?'Too cold to fire. Hold the joystick down for the glow plugs until WAIT goes out.':'It is cranking too slowly. Rest the battery a moment.';
+      else R.hint='Cranking.';
+    }else R.hint=R.G<R.need?'Hold the joystick down to heat the glow plugs.':'The WAIT light is out. Hit the starter.';
+  }else if(R.state==='running'){
+    R.rt+=dt;R.warm=Math.min(1,R.warm+dt*0.25);
+    R.rpm=lerp(R.rpm,650+R.lever*2800+(R.warm<1?rnd(-120,120):0),dt*3);
+    R.smoke=R.warm<1?3:0;
+    let ok=true;
+    if(R.lever>0.6&&R.warm<1){R.rev+=dt;ok=false;R.hint='DO NOT REV IT COLD.';if(Math.random()<dt*2)SFX.alarm()}
+    else R.rev=Math.max(0,R.rev-dt);
+    if(R.rev>2.2)return fail('THREW A ROD','You revved it hard before the oil was warm. A cold diesel needs a gentle idle.');
+    if(R.lever<0.06&&R.warm<0.6){R.bad+=dt;ok=false;R.hint='It is stumbling. Give it a touch of throttle.';if(Math.random()<dt*4)SFX.pop()}
+    else R.bad=Math.max(0,R.bad-dt);
+    if(R.bad>2.2)stall(R,'It stumbled and died. It needed a touch of throttle.');
+    if(ok){R.good+=dt;R.hint='Hold it there while the white smoke clears.'}
+    if(E.kl&&R.state==='running')stall(R,'You shut the fuel off. Now start it again.');
+    if(R.good>=4)success();
+  }
+}
+
+/* ---- Detroit 8V-71 ---- */
+function upDetroit(dt){
+  leverMove(dt);
+  if(R.killLock>0){R.killLock-=dt}
+  crankUpdate(R,dt,R.killLock<=0,1.05,0.05,1/12);
+  if(E.st&&R.killLock>0)flash('The air shutoff is closed. Wait for it to be reset.',C.mustard);
+  if(R.state==='off'&&!R.killed){
+    if(R.cranking){
+      if(R.lever<0.12){if(R.crankT>1.2)R.hint='No fuel is getting in. Crack the throttle open a little.'}
+      else if(R.cs>0.55){R.dil+=0.008*dt;if(Math.random()<1.6*dt)catchIt(R,700);else if(Math.random()<1.4*dt){SFX.pop();puff(1)}R.hint='Cranking.'}
+      else{if(R.crankT>1)R.hint='It is cranking too slowly. A Detroit needs cranking speed. Rest the battery.'}
+    }else R.hint=R.killLock>0?'Resetting the air shutoff...':(R.lever<0.12?'Crack the throttle open a little, then crank.':'Hit the starter.');
+  }else if(R.state==='running'){
+    R.rt+=dt;
+    if(!R.runaway&&R.willRun&&R.rt>R.runAt){R.runaway=true;flash('IT IS RUNNING AWAY! THE THROTTLE DOES NOTHING!',C.red)}
+    if(R.runaway){
+      R.rpm+=dt*(320+R.rpm*0.3);R.smoke=2;R.hint='HIT THE KILL SWITCH!';R.shake=Math.max(R.shake,R.rpm/700);
+      if(Math.random()<dt*6)SFX.alarm();
+      if(R.rpm>=3000)return fail('THREW A ROD','It ran away until a connecting rod let go. A runaway Detroit needs the emergency air shutoff, right now.');
+      if(E.kl){
+        const saved=Math.round(1500+(3000-R.rpm)*2);
+        R.killed=true;R.state='off';R.rpm=0;SFX.clunk();flash('WHUMP! The air flap slammed shut. You saved it.',C.mustard);
+        success('SAVED THE RUNAWAY',saved);
+      }
+    }else{
+      const tgt=R.rt<1.4?1150:600+R.lever*1400;R.rpm=lerp(R.rpm,tgt,dt*2);
+      R.smoke=R.rt<2?3:0;
+      let ok=R.lever>=0.06&&R.lever<=0.5;
+      if(R.lever<0.06){R.bad+=dt;R.hint='It is starving. Keep a little throttle on it.'}
+      else if(R.lever>0.5){R.hint='Ease off. Let it idle while it warms.'}
+      else{R.bad=Math.max(0,R.bad-dt);R.hint='Steady. Watch the tach.'}
+      if(ok)R.good+=dt;
+      if(R.bad>2.2)stall(R,'It died at idle. Keep a little throttle on it.');
+      if(E.kl&&R.state==='running'){R.state='off';R.everStalled=true;R.rpm=0;R.good=0;R.killLock=3.5;SFX.clunk();flash('You hit the air shutoff for nothing. It must be reset before you crank again.',C.red)}
+      if(R.good>=4)success();
+    }
+  }
+}
+
+/* ---- PGE locomotive ---- */
+function upLoco(dt){
+  leverMove(dt);
+  if(I.y<0&&R.state==='off'){R.P=Math.min(1,R.P+0.35*dt);R.B-=0.006*dt;R.priming=true}else{R.P=Math.max(0,R.P-0.03*dt);R.priming=false}
+  const can=R.lever<0.1;
+  if(E.st&&!can&&R.state==='off')flash('The throttle must be in IDLE before the starter will engage.',C.mustard);
+  crankUpdate(R,dt,can,1.0,0.03,1/10);
+  if(R.state==='off'){
+    if(R.cranking){
+      R.P=Math.max(0,R.P-0.06*dt);
+      if(R.P<0.55){if(R.crankT>2.2)R.hint='It turns, but there is no fuel pressure. Hold the joystick up to prime it.'}
+      else{R.hint='Hold it. Big engines take a few seconds.';if(R.crankT>2.0&&R.cs>0.35&&Math.random()<1.4*dt)catchIt(R,330);else if(R.crankT>1.2&&Math.random()<0.8*dt){SFX.pop();puff(1)}}
+    }else R.hint=R.P<0.55?'Hold the joystick up to prime the fuel.':(R.lever>=0.1?'Pull the throttle back to IDLE.':'Fuel pressure is up. Crank it and hold it.');
+  }else if(R.state==='running'){
+    R.rt+=dt;R.oil=Math.min(1,R.oil+0.22*dt);
+    R.rpm=lerp(R.rpm,275+R.lever*560,dt*1.5);R.smoke=R.rt<2.5?2:0;
+    if(R.lever>0.3&&R.oil<0.8){stall(R,'Low oil pressure shut it down. Keep it at idle until the oil pressure comes up.');R.oil=0;R.P*=0.5;return}
+    if(R.lever<=0.22){R.good+=dt;R.hint=R.oil<0.8?'Keep it at idle. The oil pressure is coming up.':'Good oil pressure. Let it settle.'}
+    else R.hint='Bring it back to idle.';
+    if(E.kl){stall(R,'You pulled the fuel cutoff. Now start it again.');R.oil=0}
+    if(R.good>=4)success();
+  }
+}
+
+/* ---- radial and Merlin (primer engines) ---- */
+function primerEngine(e,dt,num){
+  const c=0.55+Math.max(0,-R.temp)*0.004;
+  const label=num?'No. '+num+' ':'';
+  if(E.up&&(e.state==='off'||e.state==='running')){e.wet+=0.15;e.primes++;SFX.prime()}
+  if(E.st&&e.state==='off'&&e.wet>1.6&&R.B>0.05){
+    return fail('HYDRAULIC LOCK','You primed '+label+'so much that raw fuel filled a lower cylinder. The starter hit liquid and bent a connecting rod.');
+  }
+  if(e.state==='off'){
+    if(e.cranking){
+      e.wet+=0.02*e.cs*dt-0.10*e.cs*e.wet*dt;
+      if(e.wet>1.0&&!e.fire&&Math.random()<1.6*dt){e.fire=2.2;e.fireOff=0;flash('INTAKE FIRE! KEEP CRANKING!',C.red);SFX.bang()}
+      const thrOk=R.lever>0.05&&R.lever<0.5;
+      const inWin=e.wet>c-0.17&&e.wet<c+0.25;
+      if(!e.fire&&e.crankT>0.9&&e.cs>0.3&&inWin){if(thrOk&&Math.random()<1.9*dt)catchIt(e,num?700:600);else if(Math.random()<1.2*dt){SFX.pop();puff(1)}}
+      if(e.fire)R.hint='KEEP CRANKING! Suck the fire through!';
+      else if(!thrOk&&inWin&&e.crankT>1.5)R.hint='Crack the throttle open a little.';
+      else if(e.wet<c-0.17&&e.crankT>1.5)R.hint='It is not getting fuel. Give it a primer stroke.';
+      else if(e.wet>=c+0.25&&e.crankT>1.5)R.hint='Too much prime. Keep cranking to clear it.';
+      else R.hint='Cranking. Count the blades.';
+    }else{
+      if(e.fire)R.hint='KEEP CRANKING! Suck the fire through!';
+      else if(e.primes===0)R.hint='Flick the joystick up for primer strokes.';
+      else if(R.lever<0.05)R.hint='Crack the throttle open a little, then crank.';
+      else R.hint='Hit the starter.';
+    }
+    if(e.fire){
+      if(Math.random()<dt*10)SFX.crackle();
+      if(e.cranking){e.fire-=dt;e.fireOff=0;if(e.fire<=0){e.fire=0;e.wet=c;flash('The fire went through. Nice work.',C.mustard)}}
+      else{e.fireOff+=dt;if(e.fireOff>1.2)return fail('ENGINE FIRE','You stopped cranking during an intake fire, and it spread into the nacelle. Keep cranking to suck it through.')}
+    }
+    e.wet=Math.max(0,e.wet-0.01*dt);
+  }else if(e.state==='running'){
+    e.rt+=dt;e.warm=Math.min(1,e.warm+dt*0.22);
+    const eq=0.30+e.warm*0.3;e.wet+=(eq-e.wet)*0.6*dt;
+    const lean=e.wet<c-0.18,rich=e.wet>c+0.28,lo=R.lever<0.08,hi=R.lever>0.55;
+    if(lean){e.bad+=dt;R.hint='It is stumbling. Give it a primer stroke!';if(Math.random()<dt*5)SFX.pop()}
+    else if(rich){e.bad+=dt;R.hint='Too rich. Stop priming.';R.smoke=2}
+    else if(lo){e.bad+=dt;R.hint='Not enough throttle. Open it a little.'}
+    else if(hi){e.bad+=dt;R.hint='Too much throttle on a cold engine. Ease it back.'}
+    else{e.good+=dt;e.bad=Math.max(0,e.bad-dt);R.hint='It is smoothing out. Hold it there.'}
+    e.rpm=lerp(e.rpm,(e.bad>0?500:800)+R.lever*900+rnd(-60,60),dt*3);
+    if(e.bad>2.1)stall(e,lean?'It starved and quit. Give it a stroke of prime when it stumbles.':rich?'It loaded up with fuel and quit.':'It quit. Watch the throttle.');
+    if(E.kl&&e.state==='running')stall(e,'You switched the mags off.');
+  }
+}
+function upBeaver(dt){
+  leverMove(dt);
+  crankUpdate(R,dt,true,1.0,0.05,1/12);
+  primerEngine(R,dt,0);
+  if(R.fail)return;
+  R.smoke=R.state==='running'&&R.warm<0.6?1:0;
+  if(R.state==='running'&&R.good>=4)success();
+}
+function upLanc(dt){
+  leverMove(dt);
+  const e=curE(),num=R.order[R.cur]+1;
+  for(const x of R.engs){if(x!==e){x.H=Math.max(0,x.H-0.07*dt)}if(x.state==='done'||x.state==='running')x.prop+=x.rpm*dt*0.1}
+  const nRun=R.engs.filter(x=>x.state==='done').length;
+  R.B=Math.min(1,R.B+0.012*nRun*dt);R.Bcap=Math.min(1,R.Bcap+0.012*nRun*dt);
+  crankUpdate(e,dt,true,1.0,0.028,1/12);
+  primerEngine(e,dt,num);
+  if(R.fail)return;
+  if(e.state==='running'&&e.good>=2.6){
+    e.state='done';e.rpm=900;flash('No. '+num+' IS RUNNING!',C.mustard);SFX.coin();
+    R.cur++;R.lever=0;
+    if(R.cur>=4)success();
+  }
+  for(const x of R.engs)if(x.state==='done')x.rpm=lerp(x.rpm,900+rnd(-30,30),dt*2);
+}
+
+/* ---------------- particles ---------------- */
+function exhaustPt(){
+  switch(R.id){
+    case'mower':return[300,318];case'pickup':return[150,372];case'detroit':return[432,138];
+    case'loco':return[300,226];case'beaver':return[548,338];
+    case'lanc':{const xs=[650,530,250,130];const i=R.order[Math.min(R.cur,3)];return[xs[i]+18,292]}
+  }return[400,300];
+}
+function puff(kind){
+  const [x,y]=exhaustPt();
+  const cols={0:'rgba(160,160,160,',1:'rgba(120,120,128,',2:'rgba(30,28,26,',3:'rgba(240,240,240,'};
+  parts.push({x:x+rnd(-4,4),y:y+rnd(-4,4),vx:rnd(-30,10)+(R.id==='pickup'?-30:0),vy:rnd(-60,-25),r:rnd(6,12),life:rnd(1.2,2.2),t:0,c:cols[kind]||cols[0],grow:rnd(14,26)});
+}
+function flame(x,y){parts.push({x:x+rnd(-6,6),y:y+rnd(-4,4),vx:rnd(-20,20),vy:rnd(-90,-40),r:rnd(5,10),life:rnd(0.3,0.6),t:0,c:'fire',grow:-4})}
+function updParts(dt){
+  for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.t+=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.r=Math.max(1,p.r+p.grow*dt);if(p.t>p.life)parts.splice(i,1)}
+  if(parts.length>400)parts.splice(0,parts.length-400);
+}
+
+/* ---------------- round update ---------------- */
+function updateRound(dt){
+  R.hint='';
+  if(R.msgT>0)R.msgT-=dt;
+  R.shake=Math.max(0,R.shake-dt*20);
+  if(!R.done&&!R.fail){
+    R.time-=dt;
+    if(R.time<=0){R.time=0;fail('OUT OF TIME','The clock ran out before it would run on its own. Somebody is calling a tow truck.')}
+  }
+  if(!R.done&&!R.fail){
+    ({mower:upMower,pickup:upPickup,detroit:upDetroit,loco:upLoco,beaver:upBeaver,lanc:upLanc})[R.id](dt);
+  }else if(R.done){
+    R.endT+=dt;
+    if(R.id==='lanc')for(const x of R.engs){x.rpm=lerp(x.rpm,1000,dt);x.prop+=x.rpm*dt*0.1}
+    else if(!R.killed)R.rpm=lerp(R.rpm,R.id==='loco'?300:R.id==='mower'?3000:850,dt*2);
+  }else R.endT+=dt;
+  // prop rotation
+  if(R.id==='beaver')R.prop+=(R.state==='running'||R.done?R.rpm*0.1:R.cs*22)*dt;
+  if(R.id==='lanc'){const e=curE();if(e&&e.state!=='done'&&e.state!=='running')e.prop+=e.cs*22*dt;if(e&&e.state==='running')e.prop+=e.rpm*0.1*dt}
+  // smoke
+  const running=R.engs?R.engs.some(x=>x.state==='running'||x.state==='done'):(R.state==='running'||(R.done&&!R.killed));
+  if(running&&!R.fail&&Math.random()<dt*(R.smoke?16:6))puff(R.smoke||0);
+  const e=curE();
+  if(e&&e.fire){const [x,y]=exhaustPt();for(let i=0;i<3;i++)flame(x-10,y)}
+  if(R.fail&&Math.random()<dt*10)puff(2);
+  updParts(dt);
+  audioRound(dt);
+}
+function audioRound(dt){
+  if(!AC)return;
+  if(R.fail){silence();return}
+  const e=curE()||R;
+  const cranking=e&&e.cranking;
+  vset(V.st,cranking?0.07:0,70+(e?e.cs:0)*170,900);
+  vset(V.hum,R.glowing?0.035:0,118);
+  let rpm=0,n=0;
+  if(R.engs){for(const x of R.engs)if(x.state==='running'||x.state==='done'){rpm=Math.max(rpm,x.rpm);n++}}
+  else if(R.state==='running'||(R.done&&!R.killed)){rpm=R.rpm;n=1}
+  const k={mower:0.045,pickup:0.09,detroit:0.1,loco:0.3,beaver:0.11,lanc:0.1}[R.id];
+  const rough=(e&&e.bad>0)?Math.random()*0.08:0;
+  vset(V.eng,n?0.11+n*0.02-rough:0,30+rpm*k,R.id==='mower'?900:500);
+  vset(V.eng2,n?0.07:0,(30+rpm*k)/2);
+  vset(V.rumble,n?0.12+n*0.04:0,null,R.id==='loco'?250:450);
+  vset(V.scream,R.runaway&&R.state==='running'?0.06:0,R.rpm*0.45);
+}
+
+/* ---------------- drawing helpers ---------------- */
+function rr(x,y,w,h,r,fill,stroke,lw){cx.beginPath();cx.moveTo(x+r,y);cx.arcTo(x+w,y,x+w,y+h,r);cx.arcTo(x+w,y+h,x,y+h,r);cx.arcTo(x,y+h,x,y,r);cx.arcTo(x,y,x+w,y,r);cx.closePath();if(fill){cx.fillStyle=fill;cx.fill()}if(stroke){cx.strokeStyle=stroke;cx.lineWidth=lw||2;cx.stroke()}}
+function circ(x,y,r,fill,stroke,lw){cx.beginPath();cx.arc(x,y,r,0,Math.PI*2);if(fill){cx.fillStyle=fill;cx.fill()}if(stroke){cx.strokeStyle=stroke;cx.lineWidth=lw||2;cx.stroke()}}
+function poly(pts,fill,stroke,lw){cx.beginPath();cx.moveTo(pts[0],pts[1]);for(let i=2;i<pts.length;i+=2)cx.lineTo(pts[i],pts[i+1]);cx.closePath();if(fill){cx.fillStyle=fill;cx.fill()}if(stroke){cx.strokeStyle=stroke;cx.lineWidth=lw||2;cx.stroke()}}
+function line(x1,y1,x2,y2,col,lw){cx.beginPath();cx.moveTo(x1,y1);cx.lineTo(x2,y2);cx.strokeStyle=col;cx.lineWidth=lw||2;cx.stroke()}
+function txt(s,x,y,size,col,align,font){cx.font=(font===2?'bold '+size+'px '+F2:size+'px '+F1);cx.fillStyle=col;cx.textAlign=align||'left';cx.textBaseline='alphabetic';cx.fillText(s,x,y)}
+function wrap(s,x,y,maxW,size,col,lh,font){cx.font=(font===2?'bold '+size+'px '+F2:size+'px '+F1);const words=s.split(' ');let ln='',yy=y;for(const w of words){const t=ln?ln+' '+w:w;if(cx.measureText(t).width>maxW&&ln){txt(ln,x,yy,size,col,'left',font);ln=w;yy+=lh}else ln=t}if(ln)txt(ln,x,yy,size,col,'left',font);return yy+lh}
+function bars(x,y,hi,w,h){for(let i=0;i<5;i++)rr(x+i*(w+5),y,w,h,2,i===hi?C.red:C.blue)}
+
+function gauge(x,y,r,label,v,o){
+  o=o||{};
+  cx.save();cx.translate(x,y);
+  circ(0,0,r+6,'#2a251d');circ(0,0,r+2,'#9b8f74');circ(0,0,r,'#ece2c6');
+  const a0=Math.PI*0.75,a1=Math.PI*2.25,ang=t=>a0+(a1-a0)*clamp(t,0,1);
+  for(const b of (o.bands||[])){cx.beginPath();cx.arc(0,0,r*0.8,ang(b[0]),ang(b[1]));cx.strokeStyle=b[2];cx.lineWidth=r*0.13;cx.stroke()}
+  for(let i=0;i<=10;i++){const a=ang(i/10);line(Math.cos(a)*r*0.88,Math.sin(a)*r*0.88,Math.cos(a)*r*(i%5?0.95:0.98),Math.sin(a)*r*(i%5?0.95:0.98),C.ink,i%5?1.5:3)}
+  if(o.mark!=null){const a=ang(o.mark);poly([Math.cos(a)*r*0.98,Math.sin(a)*r*0.98,Math.cos(a-0.07)*r*0.72,Math.sin(a-0.07)*r*0.72,Math.cos(a+0.07)*r*0.72,Math.sin(a+0.07)*r*0.72],C.blue)}
+  txt(label,0,r*0.42,Math.round(r*0.17),C.ink,'center');
+  if(o.val)txt(o.val,0,r*0.68,Math.round(r*0.2),o.valC||C.rust,'center',2);
+  const a=ang(v+(o.jit?rnd(-o.jit,o.jit):0));
+  cx.beginPath();cx.moveTo(-Math.cos(a)*r*0.15,-Math.sin(a)*r*0.15);cx.lineTo(Math.cos(a)*r*0.86,Math.sin(a)*r*0.86);cx.strokeStyle=C.red;cx.lineWidth=4;cx.stroke();
+  circ(0,0,r*0.1,C.ink);
+  if(o.warn){cx.globalAlpha=0.5+0.5*Math.sin(performance.now()/90);circ(0,0,r+6,null,C.red,5);cx.globalAlpha=1}
+  cx.restore();
+}
+function lamp(x,y,label,on,col){circ(x,y,13,'#1a1712');circ(x,y,10,on?col:'#3b352b');if(on){cx.globalAlpha=0.35;circ(x,y,20,col);cx.globalAlpha=1}txt(label,x,y+30,12,C.paper,'center')}
+
+/* ---------------- scenes ---------------- */
+function sky(c1,c2){const g=cx.createLinearGradient(0,70,0,470);g.addColorStop(0,c1);g.addColorStop(1,c2);cx.fillStyle=g;cx.fillRect(20,70,740,400)}
+function trees(y,col,n,seed,hmin,hmax){let s=seed;const r=()=>{s=(s*9301+49297)%233280;return s/233280};for(let i=0;i<n;i++){const x=20+r()*740,h=hmin+r()*(hmax-hmin);poly([x,y-h,x-h*0.28,y,x+h*0.28,y],col)}}
+function drawScene(){
+  cx.save();cx.beginPath();cx.rect(20,70,740,400);cx.clip();
+  const id=R.id;
+  if(id==='mower'){sky('#b9d3e6','#f1e7cf');poly([20,330,180,250,330,320,470,240,640,310,760,260,760,420,20,420],'#7d8f9c');cx.fillStyle='#5f8f45';cx.fillRect(20,400,740,70);cx.fillStyle='rgba(255,255,255,0.35)';for(let i=0;i<80;i++)cx.fillRect(20+(i*97)%740,404+(i*37)%60,6,2);
+    for(let x=40;x<760;x+=60){rr(x,330,8,72,1,'#8b6b44')}cx.fillStyle='#8b6b44';cx.fillRect(20,345,740,6);cx.fillRect(20,375,740,6)}
+  else if(id==='pickup'){sky('#0b1424','#2a3a55');trees(400,'#0f1d1a',26,7,60,170);cx.fillStyle='#e8eef3';cx.fillRect(20,400,740,70);
+    line(700,180,700,400,'#333',6);line(700,180,670,180,'#333',5);const g=cx.createRadialGradient(668,190,5,668,190,160);g.addColorStop(0,'rgba(255,220,150,0.55)');g.addColorStop(1,'rgba(255,220,150,0)');cx.fillStyle=g;cx.fillRect(500,170,260,250);circ(668,188,7,'#ffe9b8')}
+  else if(id==='detroit'){sky('#8e979b','#c9c6b8');poly([20,300,140,190,260,280,380,170,520,270,640,200,760,260,760,420,20,420],'#6f7b78');trees(410,'#2e4a35',40,3,70,190);cx.fillStyle='#6b5a44';cx.fillRect(20,400,740,70)}
+  else if(id==='loco'){sky('#9fb0bf','#ddd8cc');poly([20,330,90,180,150,150,200,175,260,330],'#59636b');poly([220,330,380,230,520,300,640,210,760,290,760,330],'#6e7880');rr(560,250,200,90,4,'#6d4c3a');for(let i=0;i<4;i++)rr(575+i*46,280,34,60,16,'#2b2320');cx.fillStyle='#7a6f62';cx.fillRect(20,395,740,75);
+    for(let x=20;x<760;x+=26)rr(x,410,16,8,1,'#4a3b2c');line(20,408,760,408,'#9aa0a6',5);line(20,426,760,426,'#9aa0a6',5)}
+  else if(id==='beaver'){sky('#a9c4dc','#eef3f6');trees(360,'#2c4436',50,11,30,80);cx.fillStyle='#f4f7fa';cx.fillRect(20,360,740,110);cx.fillStyle='#d6e2ea';for(let i=0;i<10;i++)cx.fillRect(40+i*75,385+(i%3)*25,50,3)}
+  else if(id==='lanc'){sky('#e9b27a','#f4e3c8');rr(470,190,300,150,30,'#7a7466');cx.fillStyle='#5f5a4f';cx.fillRect(500,250,240,90);cx.fillStyle='#8e8a82';cx.fillRect(20,380,740,90);for(let i=0;i<8;i++)line(20+i*100,420,60+i*100,420,'#d8d0b0',4)}
+  if(R.temp<0){cx.fillStyle='rgba(255,255,255,0.85)';for(const f of snow){circ(20+(f.x%740),70+(f.y%400),f.s,'rgba(255,255,255,0.85)')}}
+  const sh=R.shake,ox=sh?rnd(-sh,sh):0,oy=sh?rnd(-sh,sh):0;
+  const runShake=(R.state==='running'||(R.done&&!R.killed))?(R.id==='mower'?2:1.3):0;
+  cx.save();cx.translate(ox+(runShake?rnd(-runShake,runShake):0),oy+(runShake?rnd(-runShake,runShake):0));
+  ({mower:drawMower,pickup:drawPickup,detroit:drawDetroit,loco:drawLoco,beaver:drawBeaver,lanc:drawLanc})[id]();
+  cx.restore();
+  for(const p of parts){
+    const a=1-p.t/p.life;
+    if(p.c==='fire'){cx.fillStyle='rgba(255,'+Math.round(120+a*120)+',40,'+a.toFixed(2)+')';circ(p.x,p.y,p.r,cx.fillStyle)}
+    else circ(p.x,p.y,p.r,p.c+(a*0.55).toFixed(2)+')');
+  }
+  cx.restore();
+  cx.strokeStyle=C.ink;cx.lineWidth=6;cx.strokeRect(20,70,740,400);
+  // place sign
+  rr(30,80,380,34,4,'rgba(20,17,13,0.78)');txt(R.L.short+'   '+R.temp+'\u00B0C',44,104,18,C.paper);
+}
+function wheel(x,y,r){circ(x,y,r,'#151515');circ(x,y,r*0.55,'#8d9298');circ(x,y,r*0.18,'#333')}
+function drawMower(){
+  const X=420,Y=420;
+  line(X-120,Y-62,X-330,Y-250,'#555',7);line(X-150,Y-62,X-350,Y-235,'#555',7);line(X-330,Y-250,X-350,Y-235,'#333',10);
+  rr(X-170,Y-78,300,42,12,'#a52c20','#5a160f',3);
+  wheel(X-130,Y-26,27);wheel(X+100,Y-26,27);
+  rr(X-60,Y-160,120,84,8,'#3d3d3d');for(let i=0;i<6;i++)line(X-55,Y-150+i*12,X+55,Y-150+i*12,'#2a2a2a',3);
+  rr(X-58,Y-190,100,32,6,'#c8372d');txt('BRIGGS',X-8,Y-168,13,C.paper,'center');
+  circ(X+80,Y-125,24,'#202020');rr(X-112,Y-118,40,22,4,'#555');
+  circ(X+10,Y-160,16,'#777');
+  // choke lever
+  const a=-0.6+R.lever*1.2;line(X+40,Y-92,X+40+Math.cos(a)*24,Y-92+Math.sin(a)*24,C.mustard,5);
+  // cord
+  if(R.pull>0){line(X+10,Y-160,X-290,Y-215,'#ddd',3);rr(X-300,Y-224,24,14,3,'#222')}
+  else{cx.beginPath();cx.moveTo(X+10,Y-160);cx.quadraticCurveTo(X-150,Y-110,X-240,Y-180);cx.strokeStyle='#ddd';cx.lineWidth=3;cx.stroke();rr(X-252,Y-190,24,14,3,'#222')}
+}
+function drawPickup(){
+  const Y=420;
+  rr(132,290,535,90,10,'#7a3b2a');cx.fillStyle=C.cream;cx.fillRect(132,330,535,10);
+  poly([300,292,322,206,440,206,460,292],'#7a3b2a');poly([314,288,332,218,428,218,446,288],'#bfd8e8');
+  cx.fillStyle='rgba(255,255,255,0.6)';for(let i=0;i<12;i++)cx.fillRect(320+i*9,222+(i*13)%60,6,6);
+  rr(460,272,205,30,6,'#7a3b2a');rr(645,292,26,40,3,'#ddd');rr(640,300,18,14,2,'#fff6c8');
+  rr(126,370,30,12,3,'#bbb');rr(650,368,30,14,3,'#bbb');rr(136,272,165,20,3,'#6a3022');
+  circ(215,380,52,'#1a1a1a');circ(570,380,52,'#1a1a1a');wheel(215,380,40);wheel(570,380,40);
+  rr(150,366,14,10,2,'#444');
+  cx.fillStyle='rgba(255,255,255,0.9)';cx.fillRect(300,204,145,4);cx.fillRect(460,268,205,5);
+  // plug cord dangling
+  cx.beginPath();cx.moveTo(660,300);cx.quadraticCurveTo(690,350,675,398);cx.strokeStyle='#222';cx.lineWidth=3;cx.stroke();rr(668,394,14,8,2,'#e2a530');
+}
+function drawDetroit(){
+  // logs
+  for(let r=0;r<3;r++)for(let i=0;i<4-r;i++){circ(170+i*46+r*23,330-r*40,24,'#8a6a45','#5a412a',3);circ(170+i*46+r*23,330-r*40,10,'#b48f62')}
+  rr(110,350,250,18,3,'#333');line(130,350,130,250,'#444',8);line(330,350,330,250,'#444',8);
+  rr(360,206,90,150,8,'#d9a521');poly([372,216,440,216,440,272,372,272],'#bcd4e2');
+  rr(450,262,175,92,10,'#d9a521');rr(618,268,22,84,4,'#c9ccd0');for(let i=0;i<7;i++)line(621,276+i*11,637,276+i*11,'#777',2);
+  rr(440,140,14,220,4,'#c9ccd0');rr(436,136,22,10,3,'#aaa');
+  rr(100,360,560,16,4,'#222');
+  wheel(205,385,36);wheel(290,385,36);wheel(575,385,36);
+  txt('KW',530,320,26,'#8a5a10','center');
+}
+function drawLoco(){
+  rr(100,336,580,24,4,'#2a2a2a');
+  rr(128,244,350,94,8,'#7d2a24');cx.fillStyle=C.cream;cx.fillRect(128,300,350,12);
+  rr(478,198,100,140,8,'#7d2a24');poly([490,210,566,210,566,262,490,262],'#c3d6e2');
+  rr(578,262,82,76,8,'#7d2a24');cx.fillStyle=C.cream;cx.fillRect(478,300,182,12);
+  rr(292,226,24,20,3,'#333');
+  for(let i=0;i<8;i++)rr(150+i*38,256,26,30,2,'#6a221d');
+  rr(130,360,180,22,6,'#333');rr(470,360,180,22,6,'#333');
+  wheel(175,392,20);wheel(265,392,20);wheel(515,392,20);wheel(605,392,20);
+  circ(652,280,9,R.state==='running'||R.done?'#fff2b0':'#777');
+  txt('P G E',300,330,22,C.cream,'center');
+}
+function drawBeaver(){
+  poly([120,300,170,250,215,262,560,268,560,330,250,326,130,308],'#e6c22a','#8c7414',2);
+  poly([120,300,150,212,190,215,200,262],'#e6c22a','#8c7414',2);
+  poly([250,208,520,208,548,270,236,264],'#e6c22a','#8c7414',2);
+  rr(250,198,270,14,5,'#d8b420');line(330,326,300,212,'#666',4);
+  for(let i=0;i<3;i++)rr(330+i*48,222,38,32,4,'#bcd4e2');rr(480,222,40,32,4,'#bcd4e2');
+  rr(530,262,62,76,18,'#3a3a3a');circ(592,300,40,'#333');circ(592,300,14,'#777');
+  // skis
+  rr(330,396,240,12,6,'#9a2b1f');line(400,330,430,396,'#555',4);line(500,330,470,396,'#555',4);
+  rr(110,318,60,8,4,'#9a2b1f');
+  // prop (side view)
+  const L=95,a=R.prop||0;
+  if((R.state==='running'||R.done)&&R.rpm>500){cx.globalAlpha=0.25;rr(630,300-L,8,L*2,4,'#444');cx.globalAlpha=1}
+  else{for(let k=0;k<3;k++){const aa=a+k*2.094;line(634,300,634,300+Math.sin(aa)*L,'#2a2a2a',10)}}
+  circ(634,300,12,'#c9ccd0');
+  txt('CF-OBS',330,320,18,'#7a5f10','center');
+}
+function drawLanc(){
+  const cxx=390,cy=290;
+  // tailplane fins behind
+  rr(228,196,16,70,4,'#2f3330');rr(536,196,16,70,4,'#2f3330');line(236,240,544,240,'#2f3330',6);
+  poly([30,296,cxx-30,282,cxx+30,282,750,296,750,306,cxx+30,300,cxx-30,300,30,306],'#3a3f3a');
+  circ(cxx,cy,44,'#2c302c');circ(cxx,cy-40,16,'#a8c4d4');circ(cxx,cy+12,14,'#a8c4d4');
+  const xs=[650,530,250,130];
+  for(let i=0;i<4;i++){
+    const e=R.engs[i],x=xs[i];
+    rr(x-24,cy-26,48,56,14,'#30352f');
+    const isCur=R.order[Math.min(R.cur,3)]===i&&!R.done;
+    const spin=e.state==='running'||e.state==='done';
+    if(spin&&e.rpm>500){cx.globalAlpha=0.28;circ(x,cy,74,'#555');cx.globalAlpha=1}
+    else for(let k=0;k<3;k++){const aa=e.prop+k*2.094;line(x,cy,x+Math.cos(aa)*74,cy+Math.sin(aa)*74,'#1e1e1e',11)}
+    circ(x,cy,12,'#c9ccd0');
+    if(e.fire){for(let k=0;k<2;k++)flame(x+20,cy+10)}
+    txt(String(i+1),x,cy+68,22,e.state==='done'?C.green:isCur?C.mustard:C.paper,'center');
+    if(isCur){const t=performance.now()/200;poly([x,cy-90+Math.sin(t)*4,x-12,cy-108+Math.sin(t)*4,x+12,cy-108+Math.sin(t)*4],C.mustard)}
+  }
+  wheel(250,cy+110,22);wheel(530,cy+110,22);line(250,cy+30,250,cy+90,'#333',6);line(530,cy+30,530,cy+90,'#333',6);
+}
+
+/* ---------------- panels ---------------- */
+function drawHUD(){
+  cx.fillStyle=C.ink;cx.fillRect(0,0,W,60);
+  bars(20,18,G.lvl%5,14,24);
+  txt('SCORE',120,26,13,C.grey);txt(String(G.score).padStart(6,'0'),120,52,26,C.paper,'left',2);
+  txt('ENGINE',300,26,13,C.grey);txt((G.lvl+1)+' / '+LEVELS.length+(G.loop?'  SHIFT '+(G.loop+1):''),300,52,24,C.paper);
+  const t=Math.ceil(R?R.time:0);txt('TIME',560,26,13,C.grey);txt(String(t),560,54,30,t<=8&&Math.floor(performance.now()/250)%2?C.red:C.mustard,'left',2);
+  txt('CHANCES',700,26,13,C.grey);for(let i=0;i<3;i++)rr(700+i*30,34,22,18,3,i<G.lives?C.mustard:'#3b352b');
+  txt('HIGH',860,26,13,C.grey);txt(String(G.hs[0][1]).padStart(6,'0')+' '+G.hs[0][0],860,52,22,C.paper,'left',2);
+  txt('COLD START',W-20,30,20,C.red,'right');txt('SPONSORED BY FAST START 104',W-20,52,13,C.paper,'right');
+}
+function drawGauges(){
+  rr(780,70,480,630,10,'#2b261e');
+  const id=R.id,e=curE(),T=R.L;
+  const gl=[];
+  const volts=(10.5+clamp(R.B,0,1)*2.4-(e&&e.cranking?e.cs*1.6:0));
+  const bat=['BATTERY',clamp((volts-9)/4.5,0,1),{bands:[[0,0.22,C.red],[0.55,1,C.green]],val:volts.toFixed(1)+' V',jit:e&&e.cranking?0.02:0,warn:R.B<0.2}];
+  const heat=['STARTER',e?e.H:0,{bands:[[0.72,1,C.red]],val:Math.round(20+(e?e.H:0)*180)+'\u00B0',warn:e&&e.H>0.72}];
+  const tach=['RPM',(e?e.rpm:0)/T.tach,{bands:[[T.red/T.tach,1,C.red]],val:String(Math.round(e?e.rpm:0)),jit:e&&e.state==='running'?0.01:0}];
+  const oil=['OIL GRADE',1-R.dil,{bands:[[0,0.4,C.red],[0.85,1,C.green]],val:gradeOf(R.dil),valC:R.dil>0.35?C.red:C.green}];
+  const mixC=0.55+Math.max(0,-R.temp)*0.004;
+  if(id==='mower'){
+    const c=0.45+Math.max(0,5-R.temp)*0.006,cr=R.state==='running'?c-R.warm*0.1:c;
+    gl.push(['ARM',R.arm,{bands:[[0,0.15,C.red]],val:Math.round(R.arm*100)+'%'}]);
+    gl.push(['MIXTURE',R.wet/1.6,{bands:R.state==='running'?[[(cr-0.16)/1.6,(cr+0.14)/1.6,C.green],[(cr+0.14)/1.6,1,C.red]]:[[(c-0.11)/1.6,(c+0.22)/1.6,C.green],[(c+0.25)/1.6,1,C.red]],val:R.wet>c+0.25&&R.state==='off'?'FLOODED':R.wet<c-0.11?'LEAN':'RICH'}]);
+    gl.push(tach);gl.push(oil);
+  }else if(id==='pickup'){
+    gl.push(bat);gl.push(heat);
+    gl.push(['GLOW PLUGS',R.G,{bands:[[R.need,1,C.green]],mark:R.gMax,val:Math.round(R.G*100)+'%'}]);
+    gl.push(tach);gl.push(oil);
+  }else if(id==='detroit'){
+    gl.push(bat);gl.push(heat);
+    gl.push(['CRANK SPEED',R.cs,{bands:[[0.55,1,C.green]],val:Math.round(R.cs*220)+' RPM'}]);
+    gl.push(tach);gl.push(oil);
+  }else if(id==='loco'){
+    gl.push(bat);gl.push(heat);
+    gl.push(['FUEL PRESS',R.P,{bands:[[0.55,1,C.green]],val:Math.round(R.P*60)+' PSI'}]);
+    gl.push(['OIL PRESS',R.oil,{bands:[[0.8,1,C.green],[0,0.2,C.red]],val:Math.round(R.oil*80)+' PSI'}]);
+    gl.push(tach);gl.push(oil);
+  }else{
+    gl.push(bat);gl.push(heat);
+    gl.push(['MIXTURE',(e?e.wet:0)/1.8,{bands:e&&e.state==='running'?[[(mixC-0.18)/1.8,(mixC+0.28)/1.8,C.green],[1.0/1.8,1,C.red]]:[[(mixC-0.17)/1.8,(mixC+0.25)/1.8,C.green],[1.0/1.8,1,C.red]],val:'PRIMES '+(e?e.primes:0)}]);
+    gl.push(tach);
+    gl.push(['CYL HEAD',e?e.warm:0,{bands:[[0.85,1,C.green]],val:Math.round(R.temp+(e?e.warm:0)*90)+'\u00B0C'}]);
+    gl.push(oil);
+  }
+  const r=gl.length>4?82:96;
+  const pos=gl.length>4?[[905,175],[1135,175],[905,385],[1135,385],[905,595],[1135,595]]:[[905,200],[1135,200],[905,470],[1135,470]];
+  gl.forEach((g,i)=>gauge(pos[i][0],pos[i][1],r,g[0],g[1],g[2]));
+}
+function drawControls(){
+  rr(20,480,740,220,10,'#2b261e');
+  const L=R.L;
+  txt(L.lever,40,510,16,C.mustard);
+  rr(40,522,380,22,11,'#120f0b');
+  const kx=40+11+R.lever*358;
+  rr(40,522,kx-40,22,11,R.L.lever==='CHOKE'?'#6b4a1d':'#24425e');
+  circ(kx,533,17,C.paper,C.ink,3);
+  txt(L.lo,40,566,12,C.grey);txt(L.hi,420,566,12,C.grey,'right');
+  const e=curE();
+  const lamps=[['STARTER',e&&e.cranking,C.mustard]];
+  if(R.id==='mower')lamps[0]=['PULL',R.pull>0,C.mustard];
+  if(R.id==='pickup'){lamps.push(['WAIT',R.G<R.need,C.mustard]);lamps.push(['GLOW',R.glowing,C.red])}
+  if(R.id==='detroit')lamps.push(['AIR FLAP',R.killLock>0||R.killed,C.red]);
+  if(R.id==='detroit')lamps.push(['RUNAWAY',R.runaway&&R.state==='running'&&Math.floor(performance.now()/150)%2,C.red]);
+  if(R.id==='loco'){lamps.push(['PRIME',R.priming,C.mustard]);lamps.push(['IDLE',R.lever<0.1,C.green])}
+  if(R.id==='beaver'||R.id==='lanc')lamps.push(['FIRE',e&&e.fire>0,C.red]);
+  lamps.push(['RUNNING',e&&(e.state==='running'||e.state==='done'),C.green]);
+  lamps.forEach((l,i)=>lamp(480+i*68,524,l[0],l[1],l[2]));
+  // run progress
+  if(e&&e.state==='running'){const need=R.id==='lanc'?2.6:4;rr(40,580,380,10,5,'#120f0b');rr(40,580,380*clamp(e.good/need,0,1),10,5,C.green);txt('RUNNING ON ITS OWN',430,590,11,C.green)}
+  if(R.id==='lanc'&&!R.done){txt('START No. '+(R.order[Math.min(R.cur,3)]+1)+' NEXT   ORDER: 3, 4, 2, 1',40,606,14,C.mustard)}
+  // messages
+  if(R.msgT>0){cx.globalAlpha=clamp(R.msgT,0,1);txt(R.msg,40,R.id==='lanc'?636:626,R.msg.length>48?18:22,R.msgC);cx.globalAlpha=1}
+  if(R.hint)wrap(R.hint,40,664,700,17,C.paper,20,2);
+  // legend
+  let x=40;cx.font='12px '+F1;
+  for(const l of L.legend){const s=l[0]+': '+l[1];txt(s,x,692,12,C.grey);x+=cx.measureText(s).width+24}
+}
+
+/* ---------------- screens ---------------- */
+function sponsor(x,y,sc,align){sc=sc||1;cx.save();cx.translate(x,y);cx.scale(sc,sc);const w=300,ox=align==='right'?-w:align==='center'?-w/2:0;rr(ox,0,w,56,6,'#0e0c09',C.mustard,2);txt('SPONSORED BY',ox+w/2,18,11,C.grey,'center');txt('FAST START 104',ox+w/2,44,24,C.paper,'center');cx.restore()}
+function bg(){cx.fillStyle=C.ink;cx.fillRect(0,0,W,H);cx.fillStyle='rgba(255,255,255,0.025)';for(let y=0;y<H;y+=4)cx.fillRect(0,y,W,1)}
+function logo(y){
+  bars(W/2-120,y,0,40,14);
+  txt('FAST START',W/2,y+110,96,C.paper,'center');
+  txt('COLD START',W/2,y+180,60,C.red,'center');
+}
+function drawAttract(){
+  bg();
+  const page=Math.floor(G.t/8)%3;
+  for(const f of snow)circ(f.x,f.y,f.s,'rgba(255,255,255,0.4)');
+  if(page===0){
+    logo(110);
+    txt('Start the engine before the battery dies.',W/2,380,26,C.cream,'center');
+    const icons=['PUSH MOWER','6.2 DIESEL','DETROIT','PGE LOCO','BEAVER','LANCASTER'];
+    icons.forEach((s,i)=>{rr(130+i*175,420,155,46,6,'#2b261e');txt(s,207+i*175,450,15,C.mustard,'center')});
+    if(Math.floor(G.t*2)%2)txt('PRESS STARTER TO PLAY',W/2,550,34,C.mustard,'center');
+    sponsor(W/2,600,1,'center');
+    txt('A DEEP BLUE DISTILLERIES GAME',W/2,690,14,C.grey,'center');
+  }else if(page===1){
+    txt('HOW TO PLAY',W/2,110,46,C.mustard,'center');
+    const ls=[['JOYSTICK LEFT / RIGHT','Sets the choke or the throttle. It stays where you leave it.'],
+      ['JOYSTICK UP / DOWN','Pulls the cord, heats the glow plugs or primes the fuel, depending on the engine.'],
+      ['STARTER','Cranks the engine. Crank in short bursts, or you will burn out the starter and flatten the battery.'],
+      ['KILL SWITCH','Shuts the engine down. Save it for a runaway diesel.'],
+      ['FAST START','Start it on the first crank and you earn a big bonus.'],
+      ['OIL GRADE','Too much raw fuel washes into the oil and lowers your grade.']];
+    ls.forEach((l,i)=>{txt(l[0],160,190+i*72,22,C.paper);wrap(l[1],520,190+i*72,640,19,C.cream,24,2)});
+    if(Math.floor(G.t*2)%2)txt('PRESS STARTER TO PLAY',W/2,680,26,C.mustard,'center');
+  }else{
+    txt('TOP MECHANICS',W/2,110,46,C.mustard,'center');
+    txt('SPONSORED BY FAST START 104',W/2,150,16,C.paper,'center');
+    G.hs.slice(0,10).forEach((h,i)=>{const y=180+i*44;txt(String(i+1).padStart(2,' ')+'.',420,y,28,C.grey,'left',2);txt(h[0],500,y,28,i===0?C.mustard:C.paper,'left',2);txt(String(h[1]).padStart(6,'0'),860,y,28,C.paper,'right',2)});
+    if(Math.floor(G.t*2)%2)txt('PRESS STARTER TO PLAY',W/2,680,26,C.mustard,'center');
+  }
+  if(G.notice&&G.notice.t>0){txt(G.notice.s,W/2,706,14,C.green,'center')}
+}
+function drawIntro(){
+  bg();
+  const L=R.L;
+  rr(140,70,1000,580,14,C.paper);rr(140,70,1000,64,14,C.ink);
+  bars(166,92,G.lvl%5,22,20);
+  txt('ENGINE '+(G.lvl+1)+(G.loop?'   SHIFT '+(G.loop+1):''),300,114,22,C.mustard);
+  txt(L.name,640,200,40,C.ink,'center');
+  wrap(L.place,190,250,900,22,C.rust,30,2);
+  txt('It is '+R.temp+'\u00B0C. You have '+Math.round(R.time)+' seconds.',190,330,24,C.ink,'left',2);
+  L.how.forEach((s,i)=>{circ(206,382+i*68,14,C.red);txt(String(i+1),206,389+i*68,18,C.paper,'center');wrap(s,236,390+i*68,860,21,C.ink,26,2)});
+  let x=190;cx.font='14px '+F1;
+  for(const l of L.legend){const s=l[0]+': '+l[1];txt(s,x,600,14,C.blue);x+=cx.measureText(s).width+30}
+  txt('FAST START: COLD START IS SPONSORED BY FAST START 104',1110,114,14,C.paper,'right');
+  if(Math.floor(G.t*2)%2)txt('PRESS STARTER WHEN READY',W/2,690,28,C.mustard,'center');
+}
+function drawResult(){
+  drawPlay();
+  cx.fillStyle='rgba(10,8,6,0.82)';cx.fillRect(0,0,W,H);
+  if(R.fail){
+    txt(R.fail.title,W/2,230,64,C.red,'center');
+    cx.font='bold 24px '+F2;wrapC(R.fail.why,W/2,300,900,24,C.paper,34);
+    txt(G.lives>0?'CHANCES LEFT: '+G.lives:'NO CHANCES LEFT',W/2,470,28,C.mustard,'center');
+    if(G.lives>0)txt('TRY THIS ENGINE AGAIN',W/2,520,22,C.cream,'center');
+  }else{
+    txt(R.fast?'FAST START!':'IT RUNS!',W/2,150,72,R.fast?C.mustard:C.green,'center');
+    if(R.fast)txt('BROUGHT TO YOU BY FAST START 104',W/2,190,16,C.paper,'center');
+    let y=230;
+    for(const l of R.lines){txt(l[0],330,y,24,C.paper);txt('+'+l[1],950,y,26,C.paper,'right',2);y+=46}
+    txt('OIL GRADE '+R.grade+'   (STARTING POINTS \u00D7'+R.gm.toFixed(1)+')',330,y,20,R.grade==='A'?C.green:C.mustard);y+=50;
+    line(330,y-24,950,y-24,C.grey,2);
+    txt('ROUND TOTAL',330,y+10,28,C.mustard);txt(String(R.total),950,y+12,32,C.mustard,'right',2);
+  }
+  if(G.t>1.2&&Math.floor(G.t*2)%2)txt('PRESS STARTER',W/2,680,24,C.mustard,'center');
+}
+function wrapC(s,x,y,maxW,size,col,lh){const words=s.split(' ');let ln='',yy=y;const out=[];for(const w of words){const t=ln?ln+' '+w:w;if(cx.measureText(t).width>maxW&&ln){out.push(ln);ln=w}else ln=t}if(ln)out.push(ln);for(const o of out){txt(o,x,yy,size,col,'center',2);yy+=lh}}
+function drawOver(){
+  bg();txt('GAME OVER',W/2,230,90,C.red,'center');
+  txt('FINAL SCORE',W/2,320,24,C.grey,'center');txt(String(G.score),W/2,380,60,C.paper,'center',2);
+  txt('YOUR RANK',W/2,450,22,C.grey,'center');txt(rankOf(G.score),W/2,510,54,C.mustard,'center');
+  sponsor(W/2,580,1,'center');
+}
+function drawIni(){
+  bg();txt('NEW HIGH SCORE',W/2,170,60,C.mustard,'center');txt(String(G.score),W/2,240,40,C.paper,'center',2);
+  txt('ENTER YOUR INITIALS',W/2,320,26,C.cream,'center');
+  const A=G.ini;
+  for(let i=0;i<3;i++){const x=W/2-110+i*110;rr(x-42,360,84,110,8,i===A.pos?'#3a2f1e':'#211d17',i===A.pos?C.mustard:C.grey,3);txt(A.ch[i],x,445,72,C.paper,'center',2)}
+  txt('STICK UP / DOWN: LETTER     STICK RIGHT OR STARTER: NEXT',W/2,540,18,C.grey,'center');
+}
+function drawMap(){
+  bg();txt('CABINET BUTTON SETUP',W/2,160,44,C.mustard,'center');
+  const step=G.map.step,names={starter:'the STARTER button',kill:'the KILL switch',start:'the 1 PLAYER START button (or STARTER again to skip)'};
+  if(step<3)txt('Press '+names[['starter','kill','start'][step]],W/2,320,28,C.paper,'center');
+  txt('Starter: '+(G.map.m.starter??'-')+'    Kill: '+(G.map.m.kill??'-')+'    Start: '+(G.map.m.start??'-'),W/2,420,22,C.cream,'center',2);
+  txt('Press Esc to cancel.',W/2,600,16,C.grey,'center');
+}
+function drawPlay(){bg();drawHUD();drawScene();drawControls();drawGauges()}
+
+/* ---------------- mode logic ---------------- */
+let holdBoth=0;
+function startMap(){G.mode='map';G.map={step:0,m:{},prev:padPressed.slice()}}
+function update(dt){
+  G.t+=dt;
+  for(const f of snow){f.y+=f.v*dt;f.x+=Math.sin(f.y/40)*0.3;if(f.y>H)f.y=0}
+  if(mouseT>0){mouseT-=dt;if(mouseT<=0)document.body.classList.add('nocursor')}
+  if(G.notice)G.notice.t-=dt;
+  switch(G.mode){
+    case'attract':
+      if(I.st&&I.kl){holdBoth+=dt;if(holdBoth>3){holdBoth=0;startMap();break}}else holdBoth=0;
+      if((E.st&&!I.kl)||E.sb)startGame();
+      break;
+    case'intro':
+      if(G.t>0.8&&(E.st||E.sb)||G.t>16){G.mode='play';G.t=0;SFX.beep()}
+      break;
+    case'play':
+      updateRound(dt);
+      if(R.done&&R.endT>2.0){G.mode='result';G.t=0;silence()}
+      if(R.fail&&R.endT>2.2){G.mode='result';G.t=0;SFX.lose()}
+      break;
+    case'result':
+      updParts(dt);
+      if(G.t>1.2&&(E.st||E.sb)||G.t>9){
+        if(R.fail){if(G.lives<=0){G.mode='over';G.t=0}else toIntro()}
+        else{G.lvl++;if(G.lvl>=LEVELS.length){G.lvl=0;G.loop++}toIntro()}
+      }
+      break;
+    case'over':
+      if(G.t>2.5&&(E.st||E.sb)||G.t>7){
+        if(G.score>G.hs[G.hs.length-1][1]){G.mode='ini';G.t=0;G.ini={pos:0,ch:['A','A','A']}}
+        else{G.mode='attract';G.t=0}
+      }
+      break;
+    case'ini':{
+      const A=G.ini,AL='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ';
+      const k=AL.indexOf(A.ch[A.pos]);
+      if(E.up){A.ch[A.pos]=AL[(k+1)%AL.length];SFX.beep()}
+      if(E.down){A.ch[A.pos]=AL[(k-1+AL.length)%AL.length];SFX.beep()}
+      if(E.left&&A.pos>0)A.pos--;
+      if(E.right||E.st||E.sb){A.pos++;SFX.click();if(A.pos>2)saveScore()}
+      if(G.t>40)saveScore();
+      break;}
+    case'map':{
+      const now=padPressed.filter(i=>!G.map.prev.includes(i));
+      G.map.prev=padPressed.slice();
+      const keysNames=['starter','kill','start'];
+      if(now.length&&G.map.step<3){
+        const k=keysNames[G.map.step];
+        if(k==='start'&&now[0]===G.map.m.starter)G.map.m.start=-1;else G.map.m[k]=now[0];
+        SFX.beep();G.map.step++;
+        if(G.map.step>=3){padMap={starter:G.map.m.starter,kill:G.map.m.kill,start:G.map.m.start};LS.set('cs_map',padMap);G.mode='attract';G.t=0;G.notice={s:'Cabinet buttons saved.',t:4}}
+      }
+      break;}
+  }
+}
+function saveScore(){
+  if(G.mode!=='ini')return;
+  const name=G.ini.ch.join('').trim()||'???';
+  G.hs.push([name,G.score]);G.hs.sort((a,b)=>b[1]-a[1]);G.hs=G.hs.slice(0,10);LS.set('cs_hs',G.hs);
+  SFX.coin();G.mode='attract';G.t=16;
+}
+function draw(){
+  switch(G.mode){
+    case'attract':drawAttract();break;
+    case'intro':drawIntro();break;
+    case'play':drawPlay();break;
+    case'result':drawResult();break;
+    case'over':drawOver();break;
+    case'ini':drawIni();break;
+    case'map':drawMap();break;
+  }
+}
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(0.05,Math.max(0,(now-last)/1000));last=now;
+  poll();update(dt);draw();
+  requestAnimationFrame(frame);
+}
+window.__CS={G,get R(){return R},I,E,keys,update,draw,poll,newRound,startGame};
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
